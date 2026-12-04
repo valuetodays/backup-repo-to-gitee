@@ -36,15 +36,29 @@ echo "Backing up ${GITHUB_REPOSITORY} to ${_real_gitee_user}/${_real_gitee_repo}
 python3 /py-scripts/http_utils.py --url "https://gitee.com/api/v5/user/repos" --reponame "$_real_gitee_repo" --owner "$_real_gitee_user"
 
 git remote add gitee "https://gitee.com/${_real_gitee_user}/${_real_gitee_repo}.git"
-gitee_auth=$(printf '%s' "${_real_gitee_user}:${INPUT_GITEETOKEN}" | base64 -w 0)
-echo "::add-mask::$gitee_auth"
-git -c "http.https://gitee.com/.extraheader=AUTHORIZATION: basic $gitee_auth" push --all --force gitee
-git -c "http.https://gitee.com/.extraheader=AUTHORIZATION: basic $gitee_auth" push --tags --force gitee
+# Let Git/libcurl negotiate HTTPS authentication using a temporary askpass.
+cat > "$workdir/gitee-askpass" <<'EOF'
+#!/bin/bash
+case "$1" in
+  Username*https://gitee.com*) printf '%s\n' "$GITEE_GIT_USER" ;;
+  Password*https://*@gitee.com*) printf '%s\n' "$INPUT_GITEETOKEN" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod 700 "$workdir/gitee-askpass"
+
+git_gitee() {
+  LC_ALL=C GIT_ASKPASS="$workdir/gitee-askpass" GIT_TERMINAL_PROMPT=0 \
+    GITEE_GIT_USER="$_real_gitee_user" git -c credential.helper= \
+    -c "credential.username=$_real_gitee_user" "$@"
+}
+
+git_gitee push --all --force gitee
+git_gitee push --tags --force gitee
 
 # Verify every local branch/tag exists remotely with the same object ID.
 git for-each-ref --format='%(objectname)%09%(refname)' refs/heads/ refs/tags/ | LC_ALL=C sort > "$workdir/local-refs"
-git -c "http.https://gitee.com/.extraheader=AUTHORIZATION: basic $gitee_auth" ls-remote --refs --heads --tags gitee | LC_ALL=C sort > "$workdir/remote-refs"
-unset gitee_auth
+git_gitee ls-remote --refs --heads --tags gitee | LC_ALL=C sort > "$workdir/remote-refs"
 comm -23 "$workdir/local-refs" "$workdir/remote-refs" > "$workdir/missing-refs"
 if [[ -s "$workdir/missing-refs" ]]; then
   echo "ERROR: Remote reference verification failed:"
